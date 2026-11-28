@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TUPAD Management System</title>
+<style>
+  
+*{box-sizing:border-box}
+body{font-family:Segoe UI,Arial,sans-serif;margin:0;background:#cad9f7;color:#1f2937}
+nav{background:#1e3a8a;color:#fff;padding:.6rem 1.5rem;display:flex;gap:1.2rem;align-items:center;flex-wrap:wrap}
+nav a{color:#dbeafe;text-decoration:none}nav a:hover{color:#fff}
+nav .brand{font-weight:700;color:#fff;margin-right:auto}
+main{max-width:980px;margin:1.5rem auto;padding:0 1rem}
+.card{background:#fff;border-radius:8px;padding:1.2rem 1.4rem;box-shadow:0 1px 3px #0002;margin-bottom:1rem}
+h1{font-size:1.4rem;margin-top:0}h2{font-size:1.1rem}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.5rem;border-bottom:1px solid #e5e7eb}
+th{background:#eef2ff}
+label{display:block;margin:.7rem 0 .2rem;font-weight:600}
+input,select{width:100%;padding:.5rem;border:1px solid #cbd5e1;border-radius:5px;font-size:1rem}
+button,.btn{background:#1e3a8a;color:#fff;border:0;padding:.5rem 1rem;border-radius:5px;cursor:pointer;text-decoration:none;font-size:.95rem;display:inline-block}
+button:hover,.btn:hover{background:#1e40af}.btn.gray{background:#64748b}
+.msg{padding:.6rem .9rem;border-radius:5px;margin-bottom:.6rem}
+.msg.ok{background:#dcfce7}.msg.error{background:#fee2e2}.msg.warn{background:#fef3c7}
+.stats{display:flex;gap:1rem;flex-wrap:wrap}.stat{flex:1;min-width:160px;text-align:center}
+.stat b{font-size:2rem;display:block;color:#1e3a8a}
+.tag{padding:.1rem .5rem;border-radius:9px;font-size:.8rem}.tag.red{background:#fee2e2}.tag.green{background:#dcfce7}
+.row{display:flex;gap:.6rem}.row input{flex:1}.row button{white-space:nowrap}
+.login{max-width:360px;margin:6rem auto}
+@media print{nav,.noprint{display:none}body{background:#fff}.card{box-shadow:none}}
+
+
+</style>
+</head>
+<body>
+<div id="app">Loading...</div>
+<script>
+/* Database layer - talks to the TUPAD server (shared SQLite database).
+   Every computer that opens this page uses the same records. */
+const DB = (() => {
+  async function call(method, url, body) {
+    const res = await fetch(url, { method, credentials: "same-origin",
+      headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+    let data = null; try { data = await res.json(); } catch {}
+    if (res.status === 401) {
+      sessionStorage.removeItem("user");
+      if (typeof flash === "function") flash("error", "Please log in again.");
+      if (!/^#\/(login|online-register)/.test(location.hash)) location.hash = "#/login";
+    }
+    if (!res.ok) {
+      const e = new Error((data && data.error) || "Request failed");
+      e.name = res.status === 409 ? "ConstraintError" : "ServerError";   // 409 = duplicate / rule violation
+      throw e;
+    }
+    return data;
+  }
+  const enc = encodeURIComponent;
+  return {
+    open:    () => Promise.resolve(),
+    all:     name => call("GET", `/api/${name}`),
+    get:     (name, key) => call("GET", `/api/${name}/${enc(key)}`),
+    add:     async (name, value) => (await call("POST", `/api/${name}`, value)).id,
+    put:     (name, value) => call("PUT", `/api/${name}/${enc(value.id ?? value.username)}`, value),
+    byIndex: (name, index, key) => call("GET", `/api/${name}?index=${index}&key=${enc(key)}`),
+    count:   async name => (await call("GET", `/api/${name}?count=1`)).count,
+    del:     (name, key) => call("DELETE", `/api/${name}/${enc(key)}`),
+  };
+})();
+</script>
+<script>
+/* TUPAD Management System - UI and logic (plain JavaScript, hash routing) */
+const $app = document.getElementById("app");
+const YEAR = new Date().getFullYear();
+
+/* ---------- helpers ---------- */
+const esc = s => String(s ?? "").replace(/[&<>"']/g,
+  c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let flashes = [];
+const flash = (type, text) => flashes.push({ type, text });
+const takeFlashes = () => { const h = flashes.map(f => `<div class="msg ${f.type}">${esc(f.text)}</div>`).join(""); flashes = []; return h; };
+const currentUser = () => { try { return JSON.parse(sessionStorage.getItem("user")); } catch { return null; } };
+const go = h => (location.hash === h ? route() : (location.hash = h));
+const now = () => new Date().toISOString();
+const isConstraint = e => e && e.name === "ConstraintError";
+
+function layout(content) {
+  const u = currentUser();
+  const nav = u ? `
+    <nav>
+      <span class="brand">TUPAD Management System of barangay Ambago</span>
+      <a href="#/">Dashboard</a><a href="#/applicants">Applicants</a>
+      <a href="#/applicants/new">Register</a><a href="#/registrations">Online Requests</a><a href="#/check">Check Household</a>
+      <a href="#/reports">Reports</a>
+      ${u.role === "admin" ? '<a href="#/users">Users</a>' : ""}
+      <a href="#/logout">Logout (${esc(u.username)})</a>
+    </nav>` : "";
+  $app.innerHTML = `${nav}<main>${takeFlashes()}${content}</main>`;
+  window.scrollTo(0, 0);
+}
+
+function showError(err) {   // shows unexpected errors on screen instead of failing silently
+  const m = document.querySelector("main") || $app;
+  const d = document.createElement("div");
+  d.className = "msg error";
+  d.textContent = "Something went wrong: " + ((err && err.message) || err);
+  m.prepend(d);
+}
+window.addEventListener("unhandledrejection", e => showError(e.reason));
+window.addEventListener("error", e => showError(e.error || e.message));
+
+/* ---------- data helpers ---------- */
+async function householdParticipation(hhId, year) {
+  const [p] = await DB.byIndex("participations", "hhYear", `${hhId}-${year}`);
+  if (!p) return null;
+  const a = await DB.get("applicants", p.applicant_id);
+  return { ...p, full_name: a ? a.full_name : "?" };
+}
+
+const cleanContact = c => (c || "").replace(/[\s\-()+]/g, "");
+
+function validate(f) {
+  const e = [];
+  if (!f.full_name.trim()) e.push("Full name is required.");
+  if (!f.birthdate) e.push("Birthdate is required.");
+  else if (new Date(f.birthdate) > new Date()) e.push("Birthdate cannot be in the future.");
+  if (!f.address.trim()) e.push("Address is required.");
+  const c = cleanContact(f.contact);
+  if (c && !/^\d{7,13}$/.test(c)) e.push("Contact number must be 7-13 digits (spaces, dashes and + are okay).");
+  return e;
+}
+
+/* ---------- views ---------- */
+function viewLogin() {
+  layout(`
+    <div class="card login">
+      <h1>TUPAD Management System</h1>
+      <p style="margin-top:-.8rem;color:#64748b">Barangay Ambago</p>
+      <form id="f">
+        <label>Username</label><input name="username" required autofocus>
+        <label>Password</label><input name="password" type="password" required>
+        <p><button>Log in</button></p>
+      </form>
+      <p><a href="#/online-register">online registration here</a></p>
+    </div>`);
+  document.getElementById("f").onsubmit = async e => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const res = await fetch("/api/login", { method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: f.username.trim(), password: f.password }) });
+    if (res.ok) {
+      const u = await res.json();
+      sessionStorage.setItem("user", JSON.stringify({ username: u.username, name: u.name, role: u.role }));
+      go("#/");
+    } else { flash("error", res.status === 429 ? "Too many attempts. Try again in a few minutes." : "Invalid username or password."); viewLogin(); }
+  };
+}
+
+async function viewDashboard() {
+  const u = currentUser();
+  const [a, h, p, pend] = await Promise.all([DB.count("applicants"), DB.count("households"), DB.all("participations"), DB.byIndex("registrations", "status", "Pending")]);
+  layout(`
+    <div class="card"><h1>Welcome, ${esc(u.name)}</h1><p>Barangay TUPAD applicant and participant records.</p></div>
+    <div class="stats">
+      <div class="card stat"><b>${a}</b>Applicants</div>
+      <div class="card stat"><b>${h}</b>Households</div>
+      <div class="card stat"><b>${p.filter(x => x.year === YEAR).length}</b>Participants in ${YEAR}</div>
+      <a class="card stat" href="#/registrations" style="text-decoration:none;color:inherit"><b>${pend.length}</b>Pending online registrations</a>
+    </div>
+    <div class="card"><a class="btn" href="#/applicants/new">Register applicant</a>
+      <a class="btn gray" href="#/applicants">Search records</a></div>`);
+}
+
+async function viewApplicants(q = "") {
+  const [apps, hhs, parts] = await Promise.all([DB.all("applicants"), DB.all("households"), DB.all("participations")]);
+  const heads = Object.fromEntries(hhs.map(h => [h.id, h.head_name]));
+  const done = new Set(parts.filter(p => p.year === YEAR).map(p => p.household_id));
+  const participants = new Set(parts.filter(p => p.year === YEAR).map(p => p.applicant_id));
+  const t = q.trim().toLowerCase();
+  const rows = apps
+    .filter(a => !t || [a.full_name, heads[a.household_id], a.address].some(x => (x || "").toLowerCase().includes(t)))
+    .sort((x, y) => x.full_name.localeCompare(y.full_name));
+  layout(`
+    <div class="card"><h1>Applicant Records</h1>
+      <form class="row" id="s"><input name="q" value="${esc(q)}" placeholder="Search by name, household head, or address"><button>Search</button></form></div>
+    <div class="card"><table>
+      <tr><th>Name</th><th>Household head</th><th>Address</th><th>${YEAR} status</th><th></th></tr>
+      ${rows.map(a => `<tr><td>${esc(a.full_name)}</td><td>${esc(heads[a.household_id])}</td><td>${esc(a.address)}</td>
+        <td>${participants.has(a.id) ? '<span class="tag" style="background:#dbeafe">Participant</span>'
+          : done.has(a.household_id) ? '<span class="tag red">Not eligible (household already has a participant)</span>'
+          : '<span class="tag green">Eligible</span>'}</td>
+        <td><a href="#/applicants/${a.id}">View</a></td></tr>`).join("") || '<tr><td colspan="5">No records found.</td></tr>'}
+    </table></div>`);
+  document.getElementById("s").onsubmit = e => { e.preventDefault(); go("#/applicants?q=" + encodeURIComponent(new FormData(e.target).get("q"))); };
+}
+
+async function viewForm(id) {
+  const isNew = !id;
+  const hhs = isNew ? await DB.all("households") : [];
+  let a = isNew ? {} : await DB.get("applicants", id);
+  if (!isNew && !a) { flash("error", "Applicant not found."); return go("#/applicants"); }
+  const draft = viewForm.draft || {}; viewForm.draft = null;
+  a = { ...a, ...draft };
+  layout(`
+    <div class="card"><h1>${isNew ? "Register Applicant" : "Edit Applicant"}</h1>
+    <form id="f">
+      <label>Full name</label><input name="full_name" value="${esc(a.full_name)}" required>
+      <label>Birthdate</label><input type="date" name="birthdate" value="${esc(a.birthdate)}" required>
+      <label>Sex</label><select name="sex">${["Male", "Female"].map(s => `<option ${a.sex === s ? "selected" : ""}>${s}</option>`).join("")}</select>
+      <label>Address</label><input name="address" value="${esc(a.address)}" required>
+      <label>Contact number (optional)</label><input name="contact" value="${esc(a.contact)}">
+      ${isNew ? `
+      <label>Household</label>
+      <select name="household_id"><option value="new">+ New household</option>
+        ${hhs.map(h => `<option value="${h.id}" ${String(a.household_id) === String(h.id) ? "selected" : ""}>${esc(h.head_name)} – ${esc(h.address)}</option>`).join("")}
+      </select>
+      <label>Household head (only for a new household; leave blank if the applicant is the head)</label><input name="head_name" value="${esc(a.head_name)}">` : ""}
+      <p><button>Save</button> <a class="btn gray" href="#/applicants">Cancel</a></p>
+    </form></div>`);
+  document.getElementById("f").onsubmit = async e => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const errors = validate(f);
+    const dupKey = f.full_name.trim().toLowerCase() + "|" + f.birthdate;
+    if (!errors.length) {
+      const [dup] = await DB.byIndex("applicants", "dupKey", dupKey);
+      if (dup && dup.id !== id) errors.push("Duplicate record: an applicant with the same name and birthdate already exists.");
+    }
+    if (errors.length) { errors.forEach(m => flash("error", m)); viewForm.draft = f; return viewForm(id); }
+
+    if (isNew) {
+      let hh = f.household_id;
+      if (hh === "new") {
+        const head = (f.head_name || "").trim() || f.full_name.trim();
+        // reuse the household if one with the same head and address already exists (prevents duplicate households)
+        const same = (await DB.all("households")).find(h => h.head_name.toLowerCase() === head.toLowerCase() && h.address.toLowerCase() === f.address.trim().toLowerCase());
+        if (same) { hh = same.id; flash("warn", `Added to the existing household of ${same.head_name} (${same.address}).`); }
+        else hh = await DB.add("households", { head_name: head, address: f.address.trim() });
+      }
+      hh = Number(hh);
+      const newId = await DB.add("applicants", { full_name: f.full_name.trim(), birthdate: f.birthdate, sex: f.sex,
+        address: f.address.trim(), contact: cleanContact(f.contact), household_id: hh, dupKey, created_at: now() });
+      flash("ok", "Applicant registered.");
+      const hp = await householdParticipation(hh, YEAR);
+      if (hp) flash("warn", `Warning: household already has a TUPAD participant this year (${hp.full_name}).`);
+      go("#/applicants/" + newId);
+    } else {
+      await DB.put("applicants", { ...a, full_name: f.full_name.trim(), birthdate: f.birthdate, sex: f.sex,
+        address: f.address.trim(), contact: cleanContact(f.contact), dupKey });
+      flash("ok", "Applicant updated.");
+      go("#/applicants/" + id);
+    }
+  };
+}
+
+async function viewApplicant(id) {
+  const a = await DB.get("applicants", id);
+  if (!a) { flash("error", "Applicant not found."); return go("#/applicants"); }
+  const hh = await DB.get("households", a.household_id);
+  const members = (await DB.byIndex("applicants", "household_id", a.household_id)).sort((x, y) => x.full_name.localeCompare(y.full_name));
+  const apps = Object.fromEntries((await DB.all("applicants")).map(x => [x.id, x.full_name]));
+  const history = (await DB.byIndex("participations", "household_id", a.household_id)).sort((x, y) => y.year - x.year);
+  const hp = await householdParticipation(a.household_id, YEAR);
+  layout(`
+    <div class="card"><h1>${esc(a.full_name)}</h1>
+      <p>Birthdate: ${esc(a.birthdate)} &nbsp;|&nbsp; Sex: ${esc(a.sex)}<br>Address: ${esc(a.address)}<br>
+      Contact: ${esc(a.contact) || "—"}<br>Household head: ${esc(hh.head_name)}</p>
+      <a class="btn gray" href="#/applicants/${a.id}/edit">Edit</a>
+      <button id="delapp" style="background:#b91c1c">Delete applicant</button></div>
+    <div class="card"><h2>TUPAD participation – ${YEAR}</h2>
+      ${hp ? `<div class="msg warn">This household already has a participant for ${YEAR}: <b>${esc(hp.full_name)}</b>. Another member cannot be recorded.</div>`
+           : `<p>No household member has participated this year.</p><button id="part">Record as ${YEAR} participant</button>`}</div>
+    <div class="card"><h2>Household members</h2><ul>
+      ${members.map(m => `<li><a href="#/applicants/${m.id}">${esc(m.full_name)}</a></li>`).join("")}</ul></div>
+    <div class="card"><h2>Participation history (household)</h2><table>
+      <tr><th>Year</th><th>Participant</th><th>Recorded by</th><th>Date</th><th></th></tr>
+      ${history.map(h => `<tr><td>${h.year}</td><td>${esc(apps[h.applicant_id])}</td><td>${esc(h.recorded_by)}</td><td>${esc(h.recorded_at.slice(0, 10))}</td>
+        <td><button class="btn gray" data-delpart="${h.id}">Remove</button></td></tr>`).join("")
+        || '<tr><td colspan="5">No previous participation.</td></tr>'}</table></div>`);
+  const btn = document.getElementById("part");
+  if (btn) btn.onclick = async () => {
+    try {
+      await DB.add("participations", { applicant_id: a.id, household_id: a.household_id, year: YEAR,
+        hhYear: `${a.household_id}-${YEAR}`, recorded_by: currentUser().username, recorded_at: now() });
+      flash("ok", `${a.full_name} recorded as TUPAD participant for ${YEAR}.`);
+    } catch (err) {
+      if (!isConstraint(err)) throw err;
+      flash("error", `Blocked: this household already has a participant for ${YEAR}.`);
+    }
+    go("#/applicants/" + a.id);
+  };
+  document.querySelectorAll("[data-delpart]").forEach(x => x.onclick = async () => {
+    if (!confirm("Remove this participation record? The household will be able to register a participant for that year again.")) return;
+    await DB.del("participations", Number(x.dataset.delpart));
+    flash("ok", "Participation record removed.");
+    go("#/applicants/" + a.id);
+  });
+  document.getElementById("delapp").onclick = async () => {
+    const mine = (await DB.byIndex("participations", "household_id", a.household_id)).filter(q => q.applicant_id === a.id);
+    if (!confirm(`Delete ${a.full_name}?` + (mine.length ? " Their participation record(s) will also be deleted." : "") + " This cannot be undone.")) return;
+    for (const q of mine) await DB.del("participations", q.id);
+    await DB.del("applicants", a.id);
+    if (!(await DB.byIndex("applicants", "household_id", a.household_id)).length) await DB.del("households", a.household_id);
+    flash("ok", `${a.full_name} deleted.`);
+    go("#/applicants");
+  };
+}
+
+async function viewCheck(q = "") {
+  let results = null;
+  if (q.trim()) {
+    const [apps, hhs] = await Promise.all([DB.all("applicants"), DB.all("households")]);
+    const heads = Object.fromEntries(hhs.map(h => [h.id, h.head_name]));
+    const t = q.trim().toLowerCase();
+    const found = apps.filter(a => a.full_name.toLowerCase().includes(t) || (heads[a.household_id] || "").toLowerCase().includes(t));
+    results = await Promise.all(found.map(async a => ({ a, head: heads[a.household_id], hp: await householdParticipation(a.household_id, YEAR) })));
+  }
+  layout(`
+    <div class="card"><h1>Check Household Participation (${YEAR})</h1>
+      <form class="row" id="s"><input name="q" value="${esc(q)}" placeholder="Applicant or household head name" required><button>Check</button></form></div>
+    ${results ? `<div class="card"><table><tr><th>Applicant</th><th>Household head</th><th>Result</th></tr>
+      ${results.map(r => `<tr><td><a href="#/applicants/${r.a.id}">${esc(r.a.full_name)}</a></td><td>${esc(r.head)}</td>
+        <td>${r.hp ? `<span class="tag red">Household already participated (${esc(r.hp.full_name)})</span>` : '<span class="tag green">No participation this year</span>'}</td></tr>`).join("")
+        || '<tr><td colspan="3">No matching records.</td></tr>'}</table></div>` : ""}`);
+  document.getElementById("s").onsubmit = e => { e.preventDefault(); go("#/check?q=" + encodeURIComponent(new FormData(e.target).get("q"))); };
+}
+
+async function viewReports(year) {
+  year = Number(year) || YEAR;
+  const [parts, apps] = await Promise.all([DB.all("participations"), DB.all("applicants")]);
+  const byId = Object.fromEntries(apps.map(a => [a.id, a]));
+  const years = [...new Set([YEAR, ...parts.map(p => p.year)])].sort((a, b) => b - a);
+  const rows = parts.filter(p => p.year === year).map(p => ({ ...p, a: byId[p.applicant_id] }))
+    .sort((x, y) => x.a.full_name.localeCompare(y.a.full_name));
+  layout(`
+    <div class="card"><h1>Participant Report – ${year}</h1>
+      <form class="row noprint" id="s"><select name="year">${years.map(y => `<option ${y === year ? "selected" : ""}>${y}</option>`).join("")}</select>
+      <button>Show</button><button type="button" onclick="window.print()">Print</button></form></div>
+    <div class="card"><table><tr><th>#</th><th>Name</th><th>Sex</th><th>Address</th><th>Contact</th><th>Recorded</th></tr>
+      ${rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.a.full_name)}</td><td>${esc(r.a.sex)}</td><td>${esc(r.a.address)}</td>
+        <td>${esc(r.a.contact) || "—"}</td><td>${esc(r.recorded_at.slice(0, 10))}</td></tr>`).join("")
+        || `<tr><td colspan="6">No participants recorded for ${year}.</td></tr>`}</table>
+      <p>Total participants: <b>${rows.length}</b></p></div>`);
+  document.getElementById("s").onsubmit = e => { e.preventDefault(); go("#/reports?year=" + new FormData(e.target).get("year")); };
+}
+
+async function viewUsers() {
+  if (currentUser().role !== "admin") { flash("error", "Administrator access only."); return go("#/"); }
+  const users = await DB.all("users");
+  layout(`
+    <div class="card"><h1>User Accounts</h1><table><tr><th>Username</th><th>Name</th><th>Role</th></tr>
+      ${users.map(u => `<tr><td>${esc(u.username)}</td><td>${esc(u.full_name)}</td><td>${esc(u.role)}</td></tr>`).join("")}</table></div>
+    <div class="card"><h2>Add user</h2><form id="f">
+      <label>Full name</label><input name="full_name" required>
+      <label>Username</label><input name="username" required>
+      <label>Password (min 6)</label><input name="password" type="password" required>
+      <label>Role</label><select name="role"><option value="staff">Barangay Staff</option><option value="admin">Barangay Official / Administrator</option></select>
+      <p><button>Create</button></p></form></div>`);
+  document.getElementById("f").onsubmit = async e => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    if (f.password.length < 6) flash("error", "Password must be at least 6 characters.");
+    else try {
+      await DB.add("users", { username: f.username.trim(), password: f.password, full_name: f.full_name.trim(), role: f.role });
+      flash("ok", "User account created.");
+    } catch (err) { if (!isConstraint(err)) throw err; flash("error", "Username already exists."); }
+    viewUsers();
+  };
+}
+
+/* ---------- online registration (public page, no login) ---------- */
+const refNo = id => `TUPAD-${YEAR}-${String(id).padStart(4, "0")}`;
+
+function viewOnlineRegister() {
+  const d = viewOnlineRegister.draft || {}; viewOnlineRegister.draft = null;
+  layout(`
+    <div class="card" style="max-width:560px;margin:2rem auto">
+      <h1>TUPAD Online Registration</h1>
+      <p>Fill in your details. Barangay staff will review your application.</p>
+      <form id="f">
+        <label>Full name</label><input name="full_name" value="${esc(d.full_name)}" required>
+        <label>Birthdate</label><input type="date" name="birthdate" value="${esc(d.birthdate)}" required>
+        <label>Sex</label><select name="sex">${["Male", "Female"].map(x => `<option ${d.sex === x ? "selected" : ""}>${x}</option>`).join("")}</select>
+        <label>Address (Purok / Street)</label><input name="address" value="${esc(d.address)}" required>
+        <label>Contact number</label><input name="contact" value="${esc(d.contact)}" required>
+        <label>Household head (leave blank if you are the head)</label><input name="head_name" value="${esc(d.head_name)}">
+        <p><button>Submit registration</button> <a class="btn gray" href="#/login">Back</a></p>
+      </form>
+    </div>`);
+  document.getElementById("f").onsubmit = async e => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const errors = validate(f);
+    if (!cleanContact(f.contact)) errors.push("Contact number is required.");
+    let id;
+    if (!errors.length) {
+      const res = await fetch("/api/public/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(f) });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) id = data.id; else errors.push(data.error || "Could not submit. Please try again.");
+    }
+    if (errors.length) { errors.forEach(m => flash("error", m)); viewOnlineRegister.draft = f; return viewOnlineRegister(); }
+    layout(`
+      <div class="card" style="max-width:560px;margin:2rem auto">
+        <h1>Registration submitted</h1>
+        <div class="msg ok">Thank you, ${esc(f.full_name.trim())}. Your application is waiting for barangay review.</div>
+        <p>Your reference number: <b>${refNo(id)}</b></p>
+        <a class="btn" href="#/online-register" onclick="setTimeout(route,0)">Register another person</a>
+        <a class="btn gray" href="#/login">Back to login</a>
+      </div>`);
+  };
+}
+
+async function viewRegistrations() {
+  const regs = (await DB.all("registrations")).sort((a, b) => b.id - a.id);
+  layout(`
+    <div class="card"><h1>Online Registrations</h1>
+      <p>Applications submitted through the online form (<a href="#/online-register">open the form</a>). Approve to add the person to the applicant records.</p></div>
+    <div class="card"><table>
+      <tr><th>Ref</th><th>Name</th><th>Birthdate</th><th>Address</th><th>Contact</th><th>Household head</th><th>Status</th><th></th></tr>
+      ${regs.map(r => `<tr><td>${refNo(r.id)}</td><td>${esc(r.full_name)}</td><td>${esc(r.birthdate)}</td><td>${esc(r.address)}</td>
+        <td>${esc(r.contact)}</td><td>${esc(r.head_name || r.full_name)}</td>
+        <td><span class="tag ${r.status === "Approved" ? "green" : r.status === "Rejected" ? "red" : ""}">${esc(r.status)}</span></td>
+        <td>${r.status === "Pending" ? `<button data-act="approve" data-id="${r.id}">Approve</button> <button class="btn gray" data-act="reject" data-id="${r.id}">Reject</button>` : ""}</td></tr>`).join("")
+        || '<tr><td colspan="8">No online registrations yet.</td></tr>'}
+    </table></div>`);
+  document.querySelectorAll("[data-act]").forEach(b => b.onclick = async () => {
+    const r = await DB.get("registrations", Number(b.dataset.id));
+    if (!r || r.status !== "Pending") return viewRegistrations();
+    if (b.dataset.act === "reject") {
+      r.status = "Rejected"; await DB.put("registrations", r); flash("ok", "Registration rejected.");
+      return viewRegistrations();
+    }
+    const [dup] = await DB.byIndex("applicants", "dupKey", r.dupKey);
+    if (dup) {
+      r.status = "Rejected"; await DB.put("registrations", r);
+      flash("error", "Duplicate: this person is already in the applicant records. Marked as rejected.");
+      return viewRegistrations();
+    }
+    const head = r.head_name || r.full_name;
+    const existing = (await DB.all("households")).find(h => h.head_name.toLowerCase() === head.toLowerCase() && h.address.toLowerCase() === r.address.toLowerCase());
+    const hhId = existing ? existing.id : await DB.add("households", { head_name: head, address: r.address });
+    await DB.add("applicants", { full_name: r.full_name, birthdate: r.birthdate, sex: r.sex, address: r.address,
+      contact: r.contact, household_id: hhId, dupKey: r.dupKey, created_at: now() });
+    r.status = "Approved"; await DB.put("registrations", r);
+    flash("ok", `${r.full_name} approved and added to the applicant records.`);
+    const hp = await householdParticipation(hhId, YEAR);
+    if (hp) flash("warn", `Warning: this household already has a TUPAD participant this year (${hp.full_name}).`);
+    viewRegistrations();
+  });
+}
+
+/* ---------- router ---------- */
+async function route() {
+  const [path, qs] = (location.hash.slice(1) || "/").split("?");
+  const params = new URLSearchParams(qs || "");
+  if (path === "/logout") {
+    await fetch("/api/logout", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
+    sessionStorage.removeItem("user"); return go("#/login");
+  }
+  if (path === "/online-register") return viewOnlineRegister();     // public page, no login needed
+  if (!currentUser() && path !== "/login") return go("#/login");
+  let m;
+  if (path === "/login") return currentUser() ? go("#/") : viewLogin();
+  if (path === "/") return viewDashboard();
+  if (path === "/applicants") return viewApplicants(params.get("q") || "");
+  if (path === "/applicants/new") return viewForm(null);
+  if ((m = path.match(/^\/applicants\/(\d+)$/))) return viewApplicant(+m[1]);
+  if ((m = path.match(/^\/applicants\/(\d+)\/edit$/))) return viewForm(+m[1]);
+  if (path === "/check") return viewCheck(params.get("q") || "");
+  if (path === "/reports") return viewReports(params.get("year"));
+  if (path === "/users") return viewUsers();
+  if (path === "/registrations") return viewRegistrations();
+  go("#/");
+}
+
+window.addEventListener("hashchange", route);
+DB.open().then(route).catch(err => {
+  $app.innerHTML = `<main><div class="msg error">Could not reach the TUPAD server: ${esc(err.message || err)}</div></main>`;
+});
+
+</script>
+</body>
+</html>
